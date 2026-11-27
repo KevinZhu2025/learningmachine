@@ -433,20 +433,29 @@ def test_official_ark_and_oss_adapters_use_safe_contract(monkeypatch):
         OssStorage("https://oss-cn-hangzhou-internal.aliyuncs.com", "learningmachineoss")
 
 
-def test_vision_rejects_unreliable_text_and_wrong_pages():
+def test_vision_segments_accepts_all_model_results():
+    """应用层不做内容质量判断：模型返回的标记、低置信度、页码偏差、空文本都是合法结果。"""
     import json
-    import pytest
-    from app.import_services import ImportServiceError
     from app.vision import vision_segments
 
-    for payload in (
-        {"Pages": [{"PageNumber": 2, "Blocks": [{"Text": "text"}]}]},
-        {"Pages": [{"PageNumber": 1, "Blocks": [{"Text": "[无法辨认]"}]}]},
-        {"Pages": [{"PageNumber": 1, "Blocks": [{"Text": "text", "Confidence": 0.2}]}]},
-        {"Pages": [{"PageNumber": 1, "Blocks": []}]},
-    ):
-        with pytest.raises(ImportServiceError):
-            vision_segments(json.dumps(payload), 1)
+    # 无法辨认标记与低置信度块：原样保留，流转到抽取阶段。
+    flagged = vision_segments(json.dumps({"Pages": [{"PageNumber": 1, "Blocks": [{"Text": "已知文字", "Confidence": 0.95}, {"Text": "[无法辨认]"}, {"Text": "模糊文字", "Confidence": 0.2}]}], "Warnings": []}, ensure_ascii=False), 1)
+    assert [segment["Text"] for segment in flagged] == ["已知文字", "[无法辨认]", "模糊文字"]
+
+    # 页码与渲染页数不符：仍接受模型给出的内容。
+    mismatched = vision_segments(json.dumps({"Pages": [{"PageNumber": 2, "Blocks": [{"Text": "text"}]}]}), 1)
+    assert mismatched[0]["Text"] == "text"
+
+    # 空文本：模型自身给出的 Warnings 成为片段内容，保证抽取阶段拿到事实而非报错。
+    empty = vision_segments(json.dumps({"Pages": [{"PageNumber": 1, "Blocks": []}], "Warnings": ["页面右下角有阴影"]}, ensure_ascii=False), 1)
+    assert empty[0]["Text"] == "页面右下角有阴影"
+
+    empty_quiet = vision_segments(json.dumps({"Pages": [{"PageNumber": 1, "Blocks": []}]}), 1)
+    assert empty_quiet[0]["Text"] == "[识图模型报告无可读文本]"
+
+    # 非法 JSON/截断输出：整包降级为单片段，原始内容不丢失。
+    fallback = vision_segments("not json at all", 1)
+    assert fallback[0]["Text"] == "not json at all"
 
 
 def test_question_only_read_and_header_copy_updates(tmp_path, monkeypatch):

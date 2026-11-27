@@ -97,7 +97,7 @@ def process_import_batch(batch_id: str, services: ImportServices | None = None) 
             if services is None:
                 raise ImportServiceError("后台导入需要集成服务，当前为预览模式。")
             for source in batch.sources:
-                if not source.extracted_segments:
+                if source.extracted_segments is None:
                     prepare_source_segments(session, source, services)
             run_integrated_import(session, batch, services)
         except Exception as exc:

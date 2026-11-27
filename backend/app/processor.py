@@ -227,7 +227,8 @@ def snapshot_history(session: Session, batch: ImportBatch) -> list[dict]:
 def build_model_request(batch: ImportBatch, sources: list, history: list[dict], task: str = "extract_content") -> dict:
     materials = []
     for source in sources:
-        if source.import_batch_id != batch.import_batch_id or not source.extracted_segments:
+        if source.import_batch_id != batch.import_batch_id or source.extracted_segments is None:
+            # extracted_segments 为空列表是合法结果（识图模型报告无可读文本），仅 None 表示尚未解析。
             raise ImportServiceError("来源未解析或不属于当前批次。")
         materials.append({"SourceID": source.source_id, "SourceType": source.source_type, "SourceName": source.source_name, "FileName": source.source_file_name, "ContentType": source.source_content_type, "SourceUrl": None, "FetchedAt": None, "ExtractionVersion": source.extraction_version, "Segments": source.extracted_segments})
     request = {"SchemaVersion": "2.0" if task == "extract_content" else "1.0", "RequestID": str(uuid4()), "Task": task, "ImportBatchID": batch.import_batch_id, "UserID": batch.user_id, "InputSubjectID": batch.subject_id or "General", "UserComments": batch.user_comments or "", "Prompts": batch.prompt_snapshot, "PromptSnapshotVersion": batch.prompt_snapshot_version, "PromptSnapshotHash": hashlib.sha256(batch.prompt_snapshot.encode("utf-8")).hexdigest(), "PromptFallbackLevel": batch.prompt_snapshot_source, "PromptHistory": history, "Sources": materials, "KnowledgeCandidates": [], "NewCandidates": []}

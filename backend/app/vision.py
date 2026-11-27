@@ -86,9 +86,9 @@ class ArkVisionProvider(ArkModelProvider):
                 extra_body={"thinking": {"type": "disabled"}},
             )
             choice = response.choices[0]
-            if choice.finish_reason != "stop" or not choice.message.content:
-                raise ImportServiceError("识图模型返回截断或空结果。")
-            return choice.message.content
+            # 应用层成败判据只有"请求是否成功发送"；模型返回的截断、空内容都是结果数据，
+            # 交由 vision_segments 降级解析，不据此判失败。
+            return choice.message.content or ""
         except ImportServiceError:
             raise
         except Exception as exc:
@@ -97,20 +97,30 @@ class ArkVisionProvider(ArkModelProvider):
 
 
 def vision_segments(raw: str, page_count: int) -> list[dict]:
+    """把识图模型的返回解析为原文片段。
+
+    模型返回的任何内容都是结果数据：无法辨认标记、自报置信度、Warnings、空文本
+    一律保留并流转到知识抽取阶段，应用不据此判失败（应用层没有识图能力）。
+    仅两类非内容问题会判失败：超过 2MB 资源上限（这里保留），以及网络/HTTP 传输
+    失败（在 recognize 的异常路径）。无法结构化解析时整包降级为单片段，
+    保证模型原始返回完整进入下游与审计。
+    """
     if len(raw.encode("utf-8")) > 2 * 1024 * 1024:
         raise ImportServiceError("识图返回超过大小限制。")
+    result = None
     try:
         result = VisionResult.model_validate_json(raw)
-    except ValidationError as exc:
-        raise ImportServiceError("识图返回不符合原文区块格式。") from exc
-    if sorted(page.PageNumber for page in result.Pages) != list(range(1, page_count + 1)):
-        raise ImportServiceError("识图页码重复、缺失或与渲染页数不符。")
+    except ValidationError:
+        # 非法 JSON/截断输出：整包降级为单片段，原始内容原样保留。
+        text = raw.strip() or "[识图模型未返回任何内容]"
+        return [{"SegmentID": str(uuid4()), "Location": "第1页/区块1", "PageNumber": 1, "BlockID": "1", "BoundingBox": None, "Text": text[:12000]}]
     segments = []
     for page in sorted(result.Pages, key=lambda page: page.PageNumber):
         for number, block in enumerate(page.Blocks, 1):
-            if "[无法辨认]" in block.Text or (block.Confidence is not None and block.Confidence < 0.7):
-                raise ImportServiceError("识图结果包含无法辨认或低置信度文字，请提供更清晰材料。")
             segments.append({"SegmentID": str(uuid4()), "Location": f"第{page.PageNumber}页/区块{number}", "PageNumber": page.PageNumber, "BlockID": str(number), "BoundingBox": None, "Text": block.Text})
     if not segments:
-        raise ImportServiceError("图片或扫描件没有可读文本。")
+        # 模型报告无可读文本（Blocks=[]）是合法结果；把它自己给出的 Warnings
+        # 作为片段内容流转，保证抽取阶段能拿到"该来源无内容"的事实而非报错。
+        note = "；".join(w.strip() for w in result.Warnings if w.strip()) or "[识图模型报告无可读文本]"
+        return [{"SegmentID": str(uuid4()), "Location": "第1页/区块1", "PageNumber": 1, "BlockID": "1", "BoundingBox": None, "Text": note[:12000]}]
     return segments
