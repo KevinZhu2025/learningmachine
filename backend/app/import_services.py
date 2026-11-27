@@ -166,7 +166,8 @@ class ArkModelProvider:
         parsed = urlsplit(base_url)
         if parsed.scheme != "https" or parsed.query or parsed.username or not parsed.hostname:
             raise ImportServiceError("模型地址必须是不带凭证的 HTTPS 地址。")
-        self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=90, max_retries=0)
+        # 仅集成模式后台任务使用该客户端，不经过 Nginx；180 秒给密集材料留足余量。
+        self.client = OpenAI(api_key=api_key, base_url=base_url, timeout=180, max_retries=0)
         self.model = model
 
     def complete(self, request: dict, instruction: str) -> str:
@@ -179,6 +180,9 @@ class ArkModelProvider:
                 ],
                 response_format={"type": "json_object"},
                 max_tokens=8192,
+                # 与识图一致：抽取任务关闭思考，避免方舟代码模型长思考拖过超时
+                #（2026-11-27 实测 608 字输入因思考 90s 无响应，关闭后秒级返回）。
+                extra_body={"thinking": {"type": "disabled"}},
             )
             choice = response.choices[0]
             if choice.finish_reason != "stop" or not choice.message.content:
@@ -187,7 +191,8 @@ class ArkModelProvider:
         except ImportServiceError:
             raise
         except Exception as exc:
-            raise ImportServiceError("Ark 模型调用失败，请检查服务权限、模型及配额。") from exc
+            detail = str(exc).strip() or type(exc).__name__
+            raise ImportServiceError(f"Ark 模型调用失败（{type(exc).__name__}: {detail[:160]}）。请检查服务权限、模型及配额。") from exc
 
 
 def configured_services() -> ImportServices | None:
