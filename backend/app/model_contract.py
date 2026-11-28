@@ -182,12 +182,12 @@ def validate_result(raw: str, request: dict) -> ModelResult:
         if source is None or item.extraction_version != source["ExtractionVersion"]:
             raise ImportServiceError("候选来源或解析版本不匹配。")
         segments = {segment["SegmentID"]: segment for segment in source["Segments"]}
-        # 引用按来源全文（块间以空格或直接拼接两种形态）匹配：允许模型对相邻块的
+        # 证据引用按来源全文（块间以空格或直接拼接两种形态）匹配：允许模型对相邻块的
         # 连续文本做忠实拼接；编造的句子不会逐字出现在真实原文的任何拼接中，仍然被拒。
+        # SourceExcerpt 是展示用的聚合摘录，可能跨块拼接且跳过中间图表块，不做子串校验；
+        # 防编造锚定在逐条证据引用 + 真实 SegmentID/定位上。
         full_text = " ".join(segment["Text"] for segment in source["Segments"])
         joined_text = "".join(segment["Text"] for segment in source["Segments"])
-        if item.source_excerpt not in full_text and item.source_excerpt not in joined_text:
-            raise ImportServiceError("候选原文引用不匹配。")
         for evidence in item.evidence:
             segment = segments.get(evidence.segment_id)
             if segment is None or evidence.location != segment.get("Location"):
